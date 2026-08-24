@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Land Plot Mapper & Survey Generator</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <!-- Leaflet JS & Turf JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+    
+    <!-- Leaflet Image Plugin -->
+    <script src="https://unpkg.com/leaflet-image@0.4.0/leaflet-image.js"></script>
+
+    <style>
+        #map { height: 50vh; width: 100%; }
+        
+        /* Custom CSS for the corner stone numbered icons */
+        .beacon-icon {
+            background-color: white;
+            border: 2px solid red;
+            border-radius: 50%;
+            color: red;
+            font-weight: bold;
+            font-size: 12px;
+            text-align: center;
+            line-height: 20px;
+            width: 24px !important;
+            height: 24px !important;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+        }
+
+        /* Print-specific styling */
+        @media print {
+            body { background: white; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            #app-ui { display: none !important; }
+            #survey-document { display: block !important; }
+            @page { margin: 15mm; size: A4; }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex flex-col h-screen">
+
+    <!-- APP UI -->
+    <div id="app-ui" class="flex flex-col h-full">
+        <header class="p-4 bg-green-700 text-white shadow-md flex justify-between items-center">
+            <h1 class="text-xl font-bold">Land Plot Mapper</h1>
+            <span id="gpsStatus" class="text-xs bg-red-500 px-2 py-1 rounded">No GPS</span>
+        </header>
+
+        <div id="map-container" class="z-0 w-full relative" style="height: 50vh;">
+            <div id="map" class="absolute inset-0"></div>
+        </div>
+
+        <div class="bg-white p-2 border-b text-center text-gray-700 font-semibold shadow-sm text-sm">
+            <span id="statusText">Press Start to begin.</span> | Area: <span id="areaText">0</span> m²
+        </div>
+
+        <!-- MANUAL CONTROL BUTTONS -->
+        <div class="p-4 bg-gray-50 grid grid-cols-2 gap-3 flex-grow items-start pb-8">
+            <button id="startBtn" onclick="startSurvey()" class="col-span-2 bg-blue-600 active:bg-blue-800 text-white px-4 py-3 rounded-lg shadow font-bold">
+                1. Start Survey (Find Me)
+            </button>
+            
+            <button id="dropBtn" onclick="dropCornerStone()" class="col-span-2 bg-yellow-500 active:bg-yellow-600 text-black px-4 py-4 rounded-lg shadow font-bold text-lg hidden">
+                2. Drop Corner Stone (PB<span id="nextPbNum">1</span>)
+            </button>
+
+            <button id="finishBtn" onclick="finishSurvey()" class="col-span-2 bg-red-600 active:bg-red-800 text-white px-4 py-3 rounded-lg shadow font-bold hidden">
+                3. End Point (Close Boundary)
+            </button>
+
+            <button id="resetBtn" onclick="resetApp()" class="bg-gray-600 active:bg-gray-800 text-white px-4 py-3 rounded-lg shadow font-bold hidden">
+                Reset
+            </button>
+            <button id="printBtn" onclick="generateDocument()" class="bg-green-600 active:bg-green-800 text-white px-4 py-3 rounded-lg shadow font-bold hidden">
+                Generate Report
+            </button>
+        </div>
+    </div>
+
+    <!-- PRINTABLE SURVEY DOCUMENT -->
+    <div id="survey-document" class="hidden bg-white text-black p-8 max-w-4xl mx-auto">
+        
+        <div class="text-center mb-8 border-b-2 border-black pb-4">
+            <h1 class="text-3xl font-extrabold uppercase tracking-wide">BRICS IT Brand Emporium LTD</h1>
+            <p class="text-sm font-semibold mt-1">3 Beckle Davis Street, Calabar</p>
+            <p class="text-sm">Mapping & Surveying Division</p>
+            <h2 class="text-2xl font-bold mt-6 underline">PROVISIONAL LAND SURVEY REPORT</h2>
+        </div>
+
+        <div class="grid grid-cols-2 gap-4 mb-6 text-sm">
+            <div>
+                <p><strong>Date:</strong> <span id="docDate"></span></p>
+                <p><strong>Location:</strong> Community Land</p>
+            </div>
+            <div class="text-right">
+                <p><strong>Total Area:</strong> <span id="docArea"></span> sq meters</p>
+                <p><strong>Perimeter:</strong> <span id="docPerimeter"></span> meters</p>
+            </div>
+        </div>
+
+        <div id="surveyMapsnapshot" class="mb-8 p-1 border border-black text-center">
+            <p class="text-xs text-gray-500 py-10" id="snapshotPlaceholder">Map rendering...</p>
+        </div>
+
+        <h3 class="text-lg font-bold mb-2">Boundary Computations (Bearings & Distances)</h3>
+        <table class="w-full text-sm border-collapse border border-black mb-8 text-center">
+            <thead>
+                <tr class="bg-gray-200">
+                    <th class="border border-black p-2">Line (Beacon)</th>
+                    <th class="border border-black p-2">Bearing (Degrees)</th>
+                    <th class="border border-black p-2">Distance (Meters)</th>
+                </tr>
+            </thead>
+            <tbody id="traverseTableBody"></tbody>
+        </table>
+
+        <div class="grid grid-cols-2 gap-8 mt-16 pt-8">
+            <div class="text-center">
+                <div class="border-b border-black w-48 mx-auto mb-2"></div>
+                <p class="font-bold">Prepared By</p>
+            </div>
+            <div class="text-center">
+                <div class="border-b border-black w-48 mx-auto mb-2"></div>
+                <p class="font-bold">Authorized Signatory</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let map = L.map('map', {preferCanvas: true}).setView([4.95, 8.32], 15);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+
+        let watchId = null;
+        let currentLocation = null; // Where the user is standing right now
+        let cornerStones = []; // Array of saved [lat, lng] beacons
+        let beaconMarkers = []; // Array of leaflet marker objects
+
+        // Map Layers
+        let polygonLayer = L.polygon([], {color: 'red', weight: 3, fillOpacity: 0.2}).addTo(map);
+        let currentPosMarker = L.circleMarker([0, 0], {radius: 6, color: 'blue', fillColor: '#3388ff', fillOpacity: 1}).addTo(map);
+
+        // UI Elements
+        const startBtn = document.getElementById('startBtn');
+        const dropBtn = document.getElementById('dropBtn');
+        const finishBtn = document.getElementById('finishBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const printBtn = document.getElementById('printBtn');
+        const statusText = document.getElementById('statusText');
+        const areaText = document.getElementById('areaText');
+        const gpsStatus = document.getElementById('gpsStatus');
+        const nextPbNum = document.getElementById('nextPbNum');
+
+        function startSurvey() {
+            if (!navigator.geolocation) return alert("Geolocation not supported.");
+            
+            startBtn.classList.add('hidden');
+            dropBtn.classList.remove('hidden');
+            statusText.innerText = "Walk to the first corner and Drop Stone.";
+
+            watchId = navigator.geolocation.watchPosition(
+                (pos) => {
+                    currentLocation = [pos.coords.latitude, pos.coords.longitude];
+                    currentPosMarker.setLatLng(currentLocation);
+                    
+                    // Center map on user
+                    map.setView(currentLocation, 19);
+                    
+                    gpsStatus.innerText = "GPS Active";
+                    gpsStatus.className = "text-xs bg-green-500 px-2 py-1 rounded";
+                }, 
+                (err) => {
+                    console.warn(err.message);
+                    gpsStatus.innerText = "Searching GPS...";
+                    gpsStatus.className = "text-xs bg-yellow-500 px-2 py-1 rounded text-black";
+                }, 
+                { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+            );
+        }
+
+        function dropCornerStone() {
+            if (!currentLocation) {
+                alert("Waiting for GPS signal. Please ensure location is enabled.");
+                return;
+            }
+
+            // Save the exact coordinate
+            cornerStones.push(currentLocation);
+            let beaconCount = cornerStones.length;
+
+            // Place a numbered marker on the map
+            let icon = L.divIcon({ className: 'beacon-icon', html: beaconCount });
+            let marker = L.marker(currentLocation, {icon: icon}).addTo(map);
+            beaconMarkers.push(marker);
+
+            // Update the polygon drawing
+            polygonLayer.setLatLngs(cornerStones);
+
+            // Update UI
+            nextPbNum.innerText = beaconCount + 1;
+            statusText.innerText = `Dropped PB${beaconCount}. Walk to the next corner.`;
+
+            // Show Finish button after at least 3 points are dropped
+            if (beaconCount >= 3) {
+                finishBtn.classList.remove('hidden');
+            }
+        }
+
+        function finishSurvey() {
+            if (watchId) navigator.geolocation.clearWatch(watchId);
+            gpsStatus.innerText = "Survey Ended";
+            gpsStatus.className = "text-xs bg-gray-500 px-2 py-1 rounded";
+
+            dropBtn.classList.add('hidden');
+            finishBtn.classList.add('hidden');
+            resetBtn.classList.remove('hidden');
+            printBtn.classList.remove('hidden');
+            
+            statusText.innerText = "Survey completed. Ready to generate report.";
+
+            // Calculate Area using Turf.js
+            if (cornerStones.length >= 3) {
+                map.fitBounds(polygonLayer.getBounds(), {padding: [20, 20]});
+                let turfCoords = cornerStones.map(c => [c[1], c[0]]);
+                turfCoords.push(turfCoords[0]); // Close polygon
+                let polygon = turf.polygon([turfCoords]);
+                areaText.innerText = turf.area(polygon).toFixed(2);
+            }
+        }
+
+        function resetApp() {
+            cornerStones = [];
+            polygonLayer.setLatLngs([]);
+            
+            // Remove all custom beacon markers
+            beaconMarkers.forEach(m => map.removeLayer(m));
+            beaconMarkers = [];
+            
+            areaText.innerText = "0";
+            nextPbNum.innerText = "1";
+            statusText.innerText = "Press Start to begin.";
+            gpsStatus.innerText = "No GPS";
+            gpsStatus.className = "text-xs bg-red-500 px-2 py-1 rounded";
+            
+            resetBtn.classList.add('hidden');
+            printBtn.classList.add('hidden');
+            startBtn.classList.remove('hidden');
+            document.getElementById('surveyMapsnapshot').innerHTML = '<p class="text-xs text-gray-500 py-10" id="snapshotPlaceholder">Map rendering...</p>';
+        }
+
+        function generateDocument() {
+            if (cornerStones.length < 3) return alert("Not enough data to generate a survey.");
+
+            document.getElementById('docDate').innerText = new Date().toLocaleDateString();
+            document.getElementById('docArea').innerText = areaText.innerText;
+
+            const tableBody = document.getElementById('traverseTableBody');
+            tableBody.innerHTML = '';
+            let totalPerimeter = 0;
+
+            for (let i = 0; i < cornerStones.length; i++) {
+                let startPt = cornerStones[i];
+                let endPt = cornerStones[i + 1] || cornerStones[0]; 
+
+                let from = turf.point([startPt[1], startPt[0]]);
+                let to = turf.point([endPt[1], endPt[0]]);
+
+                let distance = turf.distance(from, to, {units: 'meters'});
+                totalPerimeter += distance;
+
+                let bearing = turf.bearing(from, to);
+                if (bearing < 0) bearing += 360;
+
+                let row = `<tr>
+                    <td class="border border-black p-2">PB${i+1} to PB${i+2 > cornerStones.length ? 1 : i+2}</td>
+                    <td class="border border-black p-2">${bearing.toFixed(2)}°</td>
+                    <td class="border border-black p-2">${distance.toFixed(2)}m</td>
+                </tr>`;
+                tableBody.innerHTML += row;
+            }
+            document.getElementById('docPerimeter').innerText = totalPerimeter.toFixed(2);
+
+            map.fitBounds(polygonLayer.getBounds(), {padding: [10, 10]});
+
+            leafletImage(map, function(err, canvas) {
+                if (err) {
+                    window.print();
+                    return;
+                }
+                let imgUrl = canvas.toDataURL();
+                let imgElement = document.createElement('img');
+                imgElement.src = imgUrl;
+                imgElement.className = "max-w-full h-auto mx-auto";
+                imgElement.style.maxHeight = "350px";
+
+                const snapshotContainer = document.getElementById('surveyMapsnapshot');
+                snapshotContainer.innerHTML = ''; 
+                snapshotContainer.appendChild(imgElement);
+
+                setTimeout(() => { window.print(); }, 500);
+            });
+        }
+    </script>
+</body>
+</html>
